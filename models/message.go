@@ -1,6 +1,7 @@
 package models
 
 import (
+	"fmt"
 	"gorm.io/gorm"
 	"sort"
 	"strconv"
@@ -8,15 +9,16 @@ import (
 )
 
 type Message struct {
-	gorm.Model
-	ID        uint
-	UserId    int
-	ToUserId  int
-	RoomId    int
-	Content   string
-	ImageUrl  string
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	ID         uint `gorm:"primarykey"`
+	UserId     int
+	ToUserId   int
+	RoomId     int
+	Content    string
+	ImageUrl   string
+	IsRecalled int       `gorm:"default:0"` // 0:未撤回 1:已撤回
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	DeletedAt  gorm.DeletedAt `gorm:"index"`
 }
 
 func SaveContent(value interface{}) Message {
@@ -84,4 +86,41 @@ func GetLimitPrivateMsg(uid, toUId string,offset int) []map[string]interface{} {
 	}
 
 	return results
+}
+
+// RecallMessage 撤回消息
+func RecallMessage(msgId int, userId int) error {
+	var msg Message
+	result := ChatDB.First(&msg, msgId)
+	if result.Error != nil {
+		return result.Error
+	}
+	
+	// 检查是否是消息发送者
+	if msg.UserId != userId {
+		return fmt.Errorf("无权撤回他人消息")
+	}
+	
+	// 检查消息是否在2分钟内
+	if time.Since(msg.CreatedAt) > 2*time.Minute {
+		return fmt.Errorf("消息超过2分钟，无法撤回")
+	}
+	
+	// 检查消息是否已被撤回
+	if msg.IsRecalled == 1 {
+		return fmt.Errorf("消息已被撤回")
+	}
+	
+	// 更新消息状态为已撤回
+	msg.IsRecalled = 1
+	msg.Content = "消息已撤回"
+	result = ChatDB.Save(&msg)
+	return result.Error
+}
+
+// GetMessageById 根据ID获取消息
+func GetMessageById(msgId int) (Message, error) {
+	var msg Message
+	result := ChatDB.First(&msg, msgId)
+	return msg, result.Error
 }
