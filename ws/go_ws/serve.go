@@ -33,16 +33,18 @@ type wsClients struct {
 }
 
 type msgData struct {
-	Uid      string        `json:"uid"`
-	Username string        `json:"username"`
-	AvatarId string        `json:"avatar_id"`
-	ToUid    string        `json:"to_uid"`
-	Content  string        `json:"content"`
-	ImageUrl string        `json:"image_url"`
-	RoomId   string        `json:"room_id"`
-	Count    int           `json:"count"`
-	List     []interface{} `json:"list"`
-	Time     int64         `json:"time"`
+	Uid        string        `json:"uid"`
+	Username   string        `json:"username"`
+	AvatarId   string        `json:"avatar_id"`
+	ToUid      string        `json:"to_uid"`
+	Content    string        `json:"content"`
+	ImageUrl   string        `json:"image_url"`
+	RoomId     string        `json:"room_id"`
+	Count      int           `json:"count"`
+	List       []interface{} `json:"list"`
+	Time       int64         `json:"time"`
+	MsgId      int           `json:"msg_id"`      // 消息ID，用于撤回
+	IsRecalled int           `json:"is_recalled"` // 是否已撤回
 }
 
 // client & serve 的消息体
@@ -89,6 +91,7 @@ const msgTypeOffline = 2       // 离线
 const msgTypeSend = 3          // 消息发送
 const msgTypeGetOnlineUser = 4 // 获取用户列表
 const msgTypePrivateChat = 5   // 私聊
+const msgTypeRecall = 6        // 撤回消息
 
 const roomCount = 6 // 房间总数
 
@@ -262,8 +265,11 @@ func write(done <-chan struct{}) {
 		case cl := <-sMsg:
 			serveMsgStr, _ := json.Marshal(cl)
 			switch cl.Status {
-			case msgTypeOnline, msgTypeSend:
+			case msgTypeOnline:
 				notify(cl.Conn, string(serveMsgStr))
+			case msgTypeSend:
+				// 广播给所有用户，包括发送者自己（这样发送者能收到消息ID）
+				broadcastToAll(cl)
 			case msgTypeGetOnlineUser:
 				chNotify <- 1
 				cl.Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
@@ -274,6 +280,12 @@ func write(done <-chan struct{}) {
 				if toC != nil {
 					toC.(wsClients).Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
 				}
+				// 私聊消息也发送给自己
+				cl.Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
+				<-chNotify
+			case msgTypeRecall:
+				chNotify <- 1
+				handleRecallMessage(cl)
 				<-chNotify
 			}
 		case o := <-offline:
@@ -358,6 +370,23 @@ func notify(conn *websocket.Conn, msg string) {
 		if con.(wsClients).RemoteAddr != conn.RemoteAddr().String() {
 			con.(wsClients).Conn.WriteMessage(websocket.TextMessage, []byte(msg))
 		}
+	}
+	<-chNotify
+}
+
+// broadcastToAll 广播给房间内所有用户，包括发送者
+func broadcastToAll(cl msg) {
+	chNotify <- 1
+	clientMsgLock.Lock()
+	roomId := cl.Data.RoomId
+	clientMsgLock.Unlock()
+
+	serveMsgStr, _ := json.Marshal(cl)
+
+	roomIdInt, _ := strconv.Atoi(roomId)
+	assignRoom := rooms[roomIdInt]
+	for _, con := range assignRoom {
+		con.(wsClients).Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
 	}
 	<-chNotify
 }
@@ -454,9 +483,10 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 		// 保存消息
 		intUid, _ := strconv.Atoi(uid)
 
+		var savedMsg models.Message
 		if imageUrl != "" {
 			// 存在图片
-			models.SaveContent(map[string]interface{}{
+			savedMsg = models.SaveContent(map[string]interface{}{
 				"user_id":    intUid,
 				"to_user_id": toUid,
 				"content":    data.Content,
@@ -464,7 +494,7 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 				"image_url":  imageUrl,
 			})
 		} else {
-			models.SaveContent(map[string]interface{}{
+			savedMsg = models.SaveContent(map[string]interface{}{
 				"user_id":    intUid,
 				"to_user_id": toUid,
 				"content":    data.Content,
@@ -472,6 +502,8 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 			})
 		}
 
+		// 返回消息ID，用于后续撤回
+		data.MsgId = int(savedMsg.ID)
 	}
 
 	if status == msgTypeGetOnlineUser {
@@ -498,6 +530,74 @@ func getRoomId() (string, int) {
 
 	roomIdInt, _ := strconv.Atoi(roomId)
 	return roomId, roomIdInt
+}
+
+// handleRecallMessage 处理消息撤回
+func handleRecallMessage(cl msg) {
+	clientMsgLock.Lock()
+	msgId := cl.Data.MsgId
+	uid := cl.Data.Uid
+	roomId := cl.Data.RoomId
+	clientMsgLock.Unlock()
+
+	uidInt, _ := strconv.Atoi(uid)
+
+	// 调用服务撤回消息
+	err := models.RecallMessage(msgId, uidInt)
+	if err != nil {
+		log.Println("撤回消息失败:", err)
+		// 发送错误消息给发起者
+		errorMsg := msg{
+			Status: -2,
+			Data: msgData{
+				Content: err.Error(),
+				Time:    time.Now().UnixNano() / 1e6,
+			},
+		}
+		errorMsgStr, _ := json.Marshal(errorMsg)
+		cl.Conn.WriteMessage(websocket.TextMessage, errorMsgStr)
+		return
+	}
+
+	// 获取消息信息用于通知
+	msgInfo, _ := models.GetMessageById(msgId)
+
+	// 构建撤回通知消息
+	data := msgData{
+		Uid:        uid,
+		Username:   cl.Data.Username,
+		AvatarId:   cl.Data.AvatarId,
+		RoomId:     roomId,
+		MsgId:      msgId,
+		IsRecalled: 1,
+		Content:    "消息已撤回",
+		Time:       time.Now().UnixNano() / 1e6,
+	}
+
+	recallNotifyMsg := msg{
+		Status: msgTypeRecall,
+		Data:   data,
+		Conn:   cl.Conn,
+	}
+
+	recallMsgStr, _ := json.Marshal(recallNotifyMsg)
+
+	// 广播撤回通知给房间所有用户
+	roomIdInt, _ := strconv.Atoi(roomId)
+	assignRoom := rooms[roomIdInt]
+	for _, con := range assignRoom {
+		con.(wsClients).Conn.WriteMessage(websocket.TextMessage, recallMsgStr)
+	}
+
+	// 如果是私聊消息，还需要通知对方
+	if msgInfo.ToUserId > 0 {
+		for _, con := range assignRoom {
+			if con.(wsClients).Uid == strconv.Itoa(msgInfo.ToUserId) {
+				con.(wsClients).Conn.WriteMessage(websocket.TextMessage, recallMsgStr)
+				break
+			}
+		}
+	}
 }
 
 // =======================对外方法=====================================

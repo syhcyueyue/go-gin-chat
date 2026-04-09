@@ -391,4 +391,36 @@ ul{
 	color: #afa;
 }
 
+/* 消息撤回按钮样式 */
+.room .chat_info .recall-btn {
+	display: inline-block;
+	margin-right: 5px;
+	padding: 2px 5px;
+	font-size: 12px;
+	color: #666;
+	cursor: pointer;
+	background-color: rgba(255, 255, 255, 0.7);
+	border-radius: 3px;
+	transition: all 0.2s;
+}
+
+.room .chat_info .recall-btn:hover {
+	color: #333;
+	background-color: rgba(255, 255, 255, 0.9);
+}
+
+.room .chat_info .right .recall-btn {
+	float: right;
+	margin-left: 5px;
+	margin-right: 60px;
+}
+
+.room .chat_info li.recalled div {
+	background-color: #e8e8e8;
+}
+
+.room .chat_info li.recalled .recall-btn {
+	display: none;
+}
+
 
