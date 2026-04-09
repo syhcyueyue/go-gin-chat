@@ -33,16 +33,18 @@ type wsClients struct {
 }
 
 type msgData struct {
-	Uid      string        `json:"uid"`
-	Username string        `json:"username"`
-	AvatarId string        `json:"avatar_id"`
-	ToUid    string        `json:"to_uid"`
-	Content  string        `json:"content"`
-	ImageUrl string        `json:"image_url"`
-	RoomId   string        `json:"room_id"`
-	Count    int           `json:"count"`
-	List     []interface{} `json:"list"`
-	Time     int64         `json:"time"`
+	Uid          string        `json:"uid"`
+	Username     string        `json:"username"`
+	AvatarId     string        `json:"avatar_id"`
+	ToUid        string        `json:"to_uid"`
+	Content      string        `json:"content"`
+	ImageUrl     string        `json:"image_url"`
+	RoomId       string        `json:"room_id"`
+	Count        int           `json:"count"`
+	List         []interface{} `json:"list"`
+	Time         int64         `json:"time"`
+	MessageId    uint          `json:"message_id"`
+	TempMessageId string       `json:"temp_message_id"`
 }
 
 // client & serve 的消息体
@@ -89,6 +91,7 @@ const msgTypeOffline = 2       // 离线
 const msgTypeSend = 3          // 消息发送
 const msgTypeGetOnlineUser = 4 // 获取用户列表
 const msgTypePrivateChat = 5   // 私聊
+const msgTypeRecall = 6        // 撤回消息
 
 const roomCount = 6 // 房间总数
 
@@ -262,7 +265,13 @@ func write(done <-chan struct{}) {
 		case cl := <-sMsg:
 			serveMsgStr, _ := json.Marshal(cl)
 			switch cl.Status {
-			case msgTypeOnline, msgTypeSend:
+			case msgTypeOnline, msgTypeRecall:
+				notify(cl.Conn, string(serveMsgStr))
+			case msgTypeSend:
+				// 发送者自己也要收到消息确认，以便显示撤回按钮
+				chNotify <- 1
+				cl.Conn.WriteMessage(websocket.TextMessage, serveMsgStr)
+				<-chNotify
 				notify(cl.Conn, string(serveMsgStr))
 			case msgTypeGetOnlineUser:
 				chNotify <- 1
@@ -427,6 +436,8 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 	content := clientMsg.Data.Content
 	toUidStr := clientMsg.Data.ToUid
 	imageUrl := clientMsg.Data.ImageUrl
+	messageId := clientMsg.Data.MessageId
+	tempMessageId := clientMsg.Data.TempMessageId
 	clientMsgLock.Unlock()
 
 	roomIdInt, _ := strconv.Atoi(roomId)
@@ -434,10 +445,11 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 	//log.Println(reflect.TypeOf(var))
 
 	data := msgData{
-		Username: username,
-		Uid:      uid,
-		RoomId:   roomId,
-		Time:     time.Now().UnixNano() / 1e6, // 13位  10位 => now.Unix()
+		Username:       username,
+		Uid:          uid,
+		RoomId:       roomId,
+		Time:         time.Now().UnixNano() / 1e6, // 13位  10位 => now.Unix()
+		TempMessageId: tempMessageId,
 	}
 
 	if status == msgTypeSend || status == msgTypePrivateChat {
@@ -454,9 +466,10 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 		// 保存消息
 		intUid, _ := strconv.Atoi(uid)
 
+		var savedMessage models.Message
 		if imageUrl != "" {
 			// 存在图片
-			models.SaveContent(map[string]interface{}{
+			savedMessage = models.SaveContent(map[string]interface{}{
 				"user_id":    intUid,
 				"to_user_id": toUid,
 				"content":    data.Content,
@@ -464,7 +477,7 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 				"image_url":  imageUrl,
 			})
 		} else {
-			models.SaveContent(map[string]interface{}{
+			savedMessage = models.SaveContent(map[string]interface{}{
 				"user_id":    intUid,
 				"to_user_id": toUid,
 				"content":    data.Content,
@@ -472,6 +485,18 @@ func formatServeMsgStr(status int, conn *websocket.Conn) ([]byte, msg) {
 			})
 		}
 
+		data.MessageId = savedMessage.ID
+	}
+
+	if status == msgTypeRecall {
+		intUid, _ := strconv.Atoi(uid)
+		recalledMessage, err := models.RecallMessage(messageId, intUid)
+		if err == nil {
+			data.MessageId = recalledMessage.ID
+			data.Content = "[消息已撤回]"
+		} else {
+			data.Content = err.Error()
+		}
 	}
 
 	if status == msgTypeGetOnlineUser {

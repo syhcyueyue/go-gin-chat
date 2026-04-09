@@ -14,6 +14,10 @@ let websocketHeartbeatJs = new WebsocketHeartbeatJs(websocketHeartbeatJsOptions)
 let ws = websocketHeartbeatJs;
 // let ws = new WebSocket("ws://"+ window.location.host +"/ws");
 
+let chat_info;
+let isServeClose = 0;
+let messageIdCounter = 0;
+
 function _time(time = +new Date()) {
 	var date = new Date(time + 8 * 3600 * 1000); // 增加8小时
 	return date.toJSON().substr(0, 19).replace('T', ' ');
@@ -72,10 +76,6 @@ function WebSocketConnect(userInfo,toUserInfo = null) {
 		// 	};
 		// }
 
-
-		let chat_info = $('.main .chat_info')
-		let isServeClose = 0;
-
 		ws.onmessage = function (evt) {
 			var received_msg = JSON.parse(evt.data);
 
@@ -109,7 +109,7 @@ function WebSocketConnect(userInfo,toUserInfo = null) {
 					if ( received_msg.data.uid != userInfo.uid && !isPrivateChat())
 					{
 						chat_info.html(chat_info.html() +
-							'<li class="left"><img src="/static/images/user/' +
+							'<li class="left" data-message-id="' + received_msg.data.message_id + '"><img src="/static/images/user/' +
 							received_msg.data.avatar_id +
 							'.png" alt=""><b>' +
 							received_msg.data.username +
@@ -118,7 +118,21 @@ function WebSocketConnect(userInfo,toUserInfo = null) {
 							'</i><div class="aaa">' +
 							received_msg.data.content +
 							'</div></li>');
+					} else if (received_msg.data.uid == userInfo.uid && !isPrivateChat()) {
+						// 是自己的消息，更新临时消息为正式消息并添加撤回按钮
+						let tempLi = $('li[data-temp-id="' + received_msg.data.temp_message_id + '"]');
+						if (tempLi.length > 0) {
+							tempLi.removeAttr('data-temp-id');
+							tempLi.attr('data-message-id', received_msg.data.message_id);
+							let recallBtn = '<a class="recall-btn" onclick="recallMessage(' + received_msg.data.message_id + ')" style="cursor: pointer; color: #999; font-size: 12px; margin-left: 10px;">撤回</a>';
+							tempLi.find('i').after(recallBtn);
+						}
 					}
+					break;
+				case 6:
+					// 撤回消息
+					$('li[data-message-id="' + received_msg.data.message_id + '"]').find('.aaa').html('[消息已撤回]');
+					$('li[data-message-id="' + received_msg.data.message_id + '"]').find('.recall-btn').remove();
 					break;
 				case -1:
 					ws.close() // 主动close掉
@@ -208,6 +222,27 @@ function WebSocketConnect(userInfo,toUserInfo = null) {
 }
 
 $(document).ready(function(){
+// 初始化 chat_info
+chat_info = $('.main .chat_info');
+
+// 为历史消息添加撤回按钮（检查时间限制）
+$('li.right[data-message-id][data-created-at]').each(function() {
+    const messageId = $(this).data('message-id');
+    const createdAtStr = $(this).data('created-at');
+    
+    // 解析创建时间
+    const createdAt = new Date(createdAtStr.replace(' ', 'T'));
+    const now = new Date();
+    const timeDiff = now - createdAt;
+    const twoMinutes = 2 * 60 * 1000; // 2 分钟，单位毫秒
+    
+    if (timeDiff < twoMinutes) {
+        // 在 2 分钟内，显示撤回按钮
+        const recallBtn = '<a class="recall-btn" onclick="recallMessage(' + messageId + ')" style="cursor: pointer; color: #999; font-size: 12px; margin-left: 10px;">撤回</a>';
+        $(this).find('i').after(recallBtn);
+    }
+});
+
 // ------------------------选择聊天室页面-----------------------------------------------
 
 	// 在页面即将卸载之前关闭WebSocket连接
@@ -387,7 +422,14 @@ $(document).ready(function(){
 			}
 
 
-			sends_message($('.room').attr('data-username'), $('.room').attr('data-avatar_id'), str); // sends_message(昵称,头像id,聊天内容);
+			let tempMessageId = 'temp_' + (++messageIdCounter);
+			let myDate = new Date();
+			let time = myDate.toLocaleDateString() + myDate.toLocaleTimeString();
+			// 先临时显示消息，不带撤回按钮
+			$('.main .chat_info').html($('.main .chat_info').html() + 
+				'<li class="right" data-temp-id="' + tempMessageId + '">' +
+				'<img src="/static/images/user/' + $('.room').attr('data-avatar_id') + '.png" alt=""><b>' + $('.room').attr('data-username') + '</b><i>'+ time +'</i>' + 
+				'<div class="aaa">' + str  +'</div></li>');
 
 			let send_data = JSON.stringify({
 				"status": status,
@@ -399,6 +441,7 @@ $(document).ready(function(){
 					"content": str,
 					"image_url" : "",
 					"to_uid" : to_uid,
+					"temp_message_id": tempMessageId
 				}
 			})
 
@@ -492,13 +535,35 @@ $(document).ready(function(){
 	$('.imgFileico').click(function(event) {
 		$('.imgFileBtn').click();
 	});
-	function sends_message (userName, userPortrait, message) {
+	function sends_message (userName, userPortrait, message, messageId = 0) {
 		if(message!='') {
 
 			let myDate = new Date();
-			let time = myDate.toLocaleDateString() + myDate.toLocaleTimeString()
-			$('.main .chat_info').html($('.main .chat_info').html() + '<li class="right"><img src="/static/images/user/' + userPortrait + '.png" alt=""><b>' + userName + '</b><i>'+ time +'</i><div class="">' + message  +'</div></li>');
+			let time = myDate.toLocaleDateString() + myDate.toLocaleTimeString();
+			let messageIdAttr = messageId > 0 ? 'data-message-id="' + messageId + '"' : '';
+			let recallBtn = messageId > 0 ? '<a class="recall-btn" onclick="recallMessage(' + messageId + ')" style="cursor: pointer; color: #999; font-size: 12px; margin-left: 10px;">撤回</a>' : '';
+			
+			$('.main .chat_info').html($('.main .chat_info').html() + 
+				'<li class="right" ' + messageIdAttr + '>' +
+				'<img src="/static/images/user/' + userPortrait + '.png" alt=""><b>' + userName + '</b><i>'+ time +'</i>' + 
+				recallBtn + 
+				'<div class="aaa">' + message  +'</div></li>');
 		}
+	}
+
+	// 撤回消息函数
+	function recallMessage(messageId) {
+		let send_data = JSON.stringify({
+			"status": 6,
+			"data": {
+				"uid": $('.room').attr('data-uid').toString(),
+				"username": $('.room').attr('data-username'),
+				"avatar_id": $('.room').attr('data-avatar_id'),
+				"room_id": $('.room').attr('data-room_id'),
+				"message_id": messageId
+			}
+		});
+		ws.send(send_data);
 	}
 	$('.text input').keypress(function(e) {
 		if (e.which == 13){

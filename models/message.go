@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"gorm.io/gorm"
 	"sort"
 	"strconv"
@@ -37,6 +38,29 @@ func SaveContent(value interface{}) Message {
 
 	ChatDB.Create(&m)
 	return m
+}
+
+const RecallTimeLimit = 2 * time.Minute
+
+func RecallMessage(messageId uint, userId int) (*Message, error) {
+	var message Message
+	if err := ChatDB.First(&message, messageId).Error; err != nil {
+		return nil, errors.New("消息不存在")
+	}
+
+	if message.UserId != userId {
+		return nil, errors.New("只能撤回自己发送的消息")
+	}
+
+	if time.Since(message.CreatedAt) > RecallTimeLimit {
+		return nil, errors.New("消息超过2分钟，无法撤回")
+	}
+
+	message.Content = "[消息已撤回]"
+	message.ImageUrl = ""
+	ChatDB.Save(&message)
+
+	return &message, nil
 }
 
 func GetLimitMsg(roomId string,offset int) []map[string]interface{} {
